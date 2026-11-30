@@ -330,12 +330,60 @@ const handleLogin = async (event) => {
               </p>
             )}
 
-            <button
-              type="submit"
-              className="w-full mt-6 py-4 bg-black text-white rounded-2xl font-bold text-lg hover:bg-gray-800 transition"
-            >
-              Войти
-            </button>
+
+<button
+  type="submit"
+  disabled={loading}
+  className="w-full mt-6 py-4 bg-black text-white rounded-2xl font-bold text-lg hover:bg-gray-800 transition disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center gap-3"
+>
+  {loading ? (
+    <>
+      <svg
+        className="w-5 h-5 animate-spin"
+        viewBox="0 0 24 24"
+        fill="none"
+      >
+        <circle
+          className="opacity-25"
+          cx="12"
+          cy="12"
+          r="10"
+          stroke="currentColor"
+          strokeWidth="4"
+        />
+        <path
+          className="opacity-75"
+          fill="currentColor"
+          d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
+        />
+      </svg>
+      <span>Проверяем пароль...</span>
+    </>
+  ) : (
+    "Войти"
+  )}
+      </button>
+
+      {loading && (
+        <div className="mt-3 flex items-start gap-2 text-gray-500 text-xs leading-relaxed">
+          <svg
+            className="w-4 h-4 shrink-0 mt-0.5 text-blue-600"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+          >
+            <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>
+            Вход может занять несколько секунд.
+            Это связано с дополнительной проверкой безопасности
+            вашего пароля.
+          </span>
+        </div>
+      )}
+
           </form>
         )}
 

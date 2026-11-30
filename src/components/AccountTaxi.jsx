@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 
+const API_URL = "https://api.nor8yun.am";
+
 export default function AccountTaxi({ onClose, onSuccess }) {
   const [mode, setMode] = useState("choose");
 
@@ -8,73 +10,103 @@ export default function AccountTaxi({ onClose, onSuccess }) {
   const [repeatPassword, setRepeatPassword] = useState("");
 
   const [error, setError] = useState("");
+  const [telegramLink, setTelegramLink] = useState("");
+  const [registerMessage, setRegisterMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  
+  const handleRegister = async (event) => {
+  event.preventDefault();
+  setError("");
+  setRegisterMessage("");
+  setTelegramLink("");
 
-  const handleRegister = (event) => {
-    event.preventDefault();
-    setError("");
+  if (!phone || !password || !repeatPassword) {
+    setError("Заполните все поля.");
+    return;
+  }
 
-    if (!phone || !password || !repeatPassword) {
-      setError("Заполните все поля.");
-      return;
-    }
+  if (password !== repeatPassword) {
+    setError("Пароли не совпадают.");
+    return;
+  }
 
-    if (password !== repeatPassword) {
-      setError("Пароли не совпадают.");
-      return;
-    }
+  if (password.length < 8) {
+    setError("Пароль должен содержать минимум 8 символов.");
+    return;
+  }
 
-    const accounts = JSON.parse(
-      localStorage.getItem("taqsiAccounts") || "[]"
-    );
+  try {
+    setLoading(true);
 
-    const existingAccount = accounts.find(
-      (account) => account.phone === phone
-    );
-
-    if (existingAccount) {
-      setError("Этот номер уже зарегистрирован.");
-      return;
-    }
-
-    accounts.push({
-      phone,
-      password,
+    const response = await fetch(`${API_URL}/driver/register`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        phone,
+        password,
+      }),
     });
 
-    localStorage.setItem(
-      "taqsiAccounts",
-      JSON.stringify(accounts)
-    );
+    const data = await response.json();
 
-    onSuccess();
-  };
-
-  const handleLogin = (event) => {
-    event.preventDefault();
-    setError("");
-
-    if (!phone || !password) {
-      setError("Введите номер телефона и пароль.");
-      return;
+    if (!response.ok) {
+      throw new Error(data.message || "Ошибка регистрации");
     }
 
-    const accounts = JSON.parse(
-      localStorage.getItem("taqsiAccounts") || "[]"
+    setTelegramLink(data.telegram_link);
+
+    setRegisterMessage(
+      "Регистрация начата. Откройте Telegram и подтвердите свой номер телефона."
     );
 
-    const account = accounts.find(
-      (item) =>
-        item.phone === phone &&
-        item.password === password
-    );
+  } catch (error) {
+    setError(error.message || "Не удалось подключиться к серверу.");
+  } finally {
+    setLoading(false);
+  }
+};
 
-    if (!account) {
-      setError("Номер телефона или пароль неправильный.");
-      return;
+const handleLogin = async (event) => {
+  event.preventDefault();
+  setError("");
+
+  if (!phone || !password) {
+    setError("Введите номер телефона и пароль.");
+    return;
+  }
+
+  try {
+    setLoading(true);
+
+    const response = await fetch(`${API_URL}/driver/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        phone,
+        password,
+      }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.message || "Ошибка входа");
     }
 
+    localStorage.setItem("driverToken", data.token);
+
     onSuccess();
-  };
+
+  } catch (error) {
+    setError(error.message || "Не удалось подключиться к серверу.");
+  } finally {
+    setLoading(false);
+  }
+};
 
   return (
     <div
@@ -266,6 +298,24 @@ export default function AccountTaxi({ onClose, onSuccess }) {
                 {error}
               </p>
             )}
+
+            {registerMessage && (
+              <div className="mt-4 text-sm font-semibold text-green-700">
+                {registerMessage}
+              </div>
+            )}
+
+            {telegramLink && (
+              <a
+                href={telegramLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block mt-4 w-full py-4 text-center bg-blue-600 text-white rounded-2xl font-bold hover:bg-blue-700 transition"
+              >
+                Подтвердить через Telegram
+              </a>
+            )}
+
 
             <button
               type="submit"

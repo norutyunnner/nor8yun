@@ -1,3 +1,4 @@
+import multer from "multer";
 import bcrypt from "bcryptjs";
 import express from "express";
 import cors from "cors";
@@ -365,6 +366,216 @@ const auth = (req, res, next) => {
     return res.status(403).json({ message: "Invalid token" });
   }
 };
+// ===== DRIVER AUTH =====
+const driverAuth = (req, res, next) => {
+  const header = req.headers.authorization;
+
+  if (!header || !header.startsWith("Bearer ")) {
+    return res.status(401).json({
+      message: "Authorization required"
+    });
+  }
+
+  const token = header.split(" ")[1];
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    if (decoded.role !== "driver" || !decoded.driver_id) {
+      return res.status(403).json({
+        message: "Driver access required"
+      });
+    }
+
+    req.driverId = decoded.driver_id;
+    next();
+
+  } catch {
+    return res.status(401).json({
+      message: "Invalid or expired token"
+    });
+  }
+};
+
+// ===== DRIVER PHOTO UPLOAD =====
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp"
+    ];
+
+    if (!allowedTypes.includes(file.mimetype)) {
+      return cb(new Error("Only JPEG, PNG and WEBP images are allowed"));
+    }
+
+    cb(null, true);
+  }
+});
+
+app.post(
+  "/driver/profile/photo",
+  driverAuth,
+  upload.single("photo"),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          message: "Photo required"
+        });
+      }
+
+      const extension = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp"
+      }[req.file.mimetype];
+
+      const fileName = `${req.driverId}/${randomUUID()}.${extension}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from("driver-photos")
+        .upload(fileName, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: false
+        });
+
+      if (uploadError) throw uploadError;
+
+      const { data: urlData } = supabase.storage
+        .from("driver-photos")
+        .getPublicUrl(fileName);
+
+      const photoUrl = urlData.publicUrl;
+
+      const { error: updateError } = await supabase
+        .from("drivers")
+        .update({ photo_url: photoUrl })
+        .eq("id", req.driverId);
+
+      if (updateError) throw updateError;
+
+      res.json({
+        message: "Photo uploaded",
+        photo_url: photoUrl
+      });
+
+    } catch (error) {
+      console.error("DRIVER PHOTO ERROR:", error.message);
+
+      res.status(500).json({
+        message: "Could not upload photo"
+      });
+    }
+  }
+);
+
+// ===== DRIVER PROFILE =====
+
+// Получение своего профиля
+app.get("/driver/profile", driverAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("drivers")
+      .select(`
+        id,
+        phone,
+        name,
+        phone_verified,
+        car_make,
+        car_color,
+        car_number,
+        photo_url,
+        created_at
+      `)
+      .eq("id", req.driverId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!data) {
+      return res.status(404).json({
+        message: "Driver not found"
+      });
+    }
+
+    res.json(data);
+
+  } catch (error) {
+    console.error("GET DRIVER PROFILE ERROR:", error.message);
+
+    res.status(500).json({
+      message: "Could not load driver profile"
+    });
+  }
+});
+
+// Обновление своего профиля
+app.put("/driver/profile", driverAuth, async (req, res) => {
+  try {
+    const allowedFields = [
+      "name",
+      "car_make",
+      "car_color",
+      "car_number",
+      "photo_url"
+    ];
+
+    const updates = {};
+
+    for (const field of allowedFields) {
+      if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+        updates[field] = req.body[field];
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        message: "No profile fields provided"
+      });
+    }
+
+    const { data, error } = await supabase
+      .from("drivers")
+      .update(updates)
+      .eq("id", req.driverId)
+      .select(`
+        id,
+        phone,
+        name,
+        phone_verified,
+        car_make,
+        car_color,
+        car_number,
+        photo_url,
+        created_at
+      `)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!data) {
+      return res.status(404).json({
+        message: "Driver not found"
+      });
+    }
+
+    res.json(data);
+
+  } catch (error) {
+    console.error("UPDATE DRIVER PROFILE ERROR:", error.message);
+
+    res.status(500).json({
+      message: "Could not update driver profile"
+    });
+  }
+});
 
 // ===== DATABASE HELP =====
 async function getNews() {

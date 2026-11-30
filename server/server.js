@@ -1,4 +1,4 @@
-
+import bcrypt from "bcryptjs";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -6,6 +6,7 @@ import { fileURLToPath } from "url";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import { randomUUID } from "crypto";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, ".env") });
@@ -24,6 +25,328 @@ const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
+
+// ===== TELEGRAM WEBHOOK & HELPER =====
+
+async function sendTelegramMessage(chatId, text, extra = {}) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is missing");
+
+  const response = await fetch(
+    `https://api.telegram.org/bot${token}/sendMessage`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        ...extra
+      })
+    }
+  );
+
+  const result = await response.json();
+  if (!response.ok || !result.ok) {
+    throw new Error("Telegram sendMessage failed");
+  }
+}
+
+// Армянский номер приводим к формату +374XXXXXXXX.
+// На сайте желательно также отправлять номер в международном формате.
+function normalizePhone(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+
+  if (digits.startsWith("374")) return `+${digits}`;
+  if (digits.startsWith("0")) return `+374${digits.slice(1)}`;
+
+  return `+${digits}`;
+}
+
+app.post("/telegram/webhook", async (req, res) => {
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const receivedSecret = req.headers["x-telegram-bot-api-secret-token"];
+
+  // Если секрет не настроен — webhook не принимаем.
+  if (!expectedSecret || receivedSecret !== expectedSecret) {
+    return res.sendStatus(403);
+  }
+
+  // Сразу подтверждаем Telegram получение update, чтобы не было повторных доставок.
+  res.sendStatus(200);
+
+  try {
+    const msg = req.body?.message;
+    if (!msg?.chat?.id || !msg?.from?.id) return;
+
+    const chatId = msg.chat.id;
+    const telegramUserId = msg.from.id;
+
+    // 1. Пользователь открыл ссылку /start TOKEN
+    if (typeof msg.text === "string" && msg.text.startsWith("/start ")) {
+      const verificationToken = msg.text.slice(7).trim();
+
+      const { data: reg, error } = await supabase
+        .from("driver_registrations")
+        .select("id, phone, verification_token, expires_at")
+        .eq("verification_token", verificationToken)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!reg || new Date(reg.expires_at).getTime() <= Date.now()) {
+        await sendTelegramMessage(
+          chatId,
+          "Ссылка недействительна или истекла. Начните регистрацию на сайте заново."
+        );
+        return;
+      }
+
+      const { error: updateError } = await supabase
+        .from("driver_registrations")
+        .update({
+          telegram_user_id: telegramUserId,
+          telegram_chat_id: chatId
+        })
+        .eq("id", reg.id);
+
+      if (updateError) throw updateError;
+
+      await sendTelegramMessage(
+        chatId,
+        `Для подтверждения номера ${reg.phone} нажмите кнопку ниже.`,
+        {
+          reply_markup: {
+            keyboard: [[
+              {
+                text: "📱 Подтвердить мой номер телефона",
+                request_contact: true
+              }
+            ]],
+            resize_keyboard: true,
+            one_time_keyboard: true
+          }
+        }
+      );
+      return;
+    }
+
+    // 2. Пользователь отправил контакт через Telegram
+    if (msg.contact) {
+      const contact = msg.contact;
+
+      // Проверяем, что отправлен собственный контакт.
+      if (contact.user_id !== telegramUserId) {
+        await sendTelegramMessage(
+          chatId,
+          "Отправьте свой номер через кнопку подтверждения."
+        );
+        return;
+      }
+
+      const { data: reg, error } = await supabase
+        .from("driver_registrations")
+        .select("*")
+        .eq("telegram_user_id", telegramUserId)
+        .eq("telegram_chat_id", chatId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!reg || new Date(reg.expires_at).getTime() <= Date.now()) {
+        await sendTelegramMessage(
+          chatId,
+          "Заявка не найдена или истекла. Начните регистрацию на сайте заново."
+        );
+        return;
+      }
+
+      if (normalizePhone(reg.phone) !== normalizePhone(contact.phone_number)) {
+        await sendTelegramMessage(
+          chatId,
+          `Номер в Telegram (${normalizePhone(contact.phone_number)}) не совпадает с номером, указанным на сайте (${reg.phone}).`
+        );
+        return;
+      }
+
+      const fullName =
+        [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") ||
+        "Водитель";
+
+      const { error: insertError } = await supabase
+        .from("drivers")
+        .insert({
+          phone: reg.phone,
+          password_hash: reg.password_hash,
+          telegram_id: telegramUserId,
+          name: fullName,
+          phone_verified: true
+        });
+
+      if (insertError) {
+        console.error("DRIVER INSERT ERROR:", insertError.message);
+        await sendTelegramMessage(
+          chatId,
+          "Не удалось создать профиль. Возможно, номер или Telegram уже зарегистрирован."
+        );
+        return;
+      }
+
+      const { error: deleteError } = await supabase
+        .from("driver_registrations")
+        .delete()
+        .eq("id", reg.id);
+
+      if (deleteError) throw deleteError;
+
+      await sendTelegramMessage(
+        chatId,
+        `Номер ${reg.phone} подтверждён. Теперь можно войти на сайт Nor8yun.`,
+        { reply_markup: { remove_keyboard: true } }
+      );
+    }
+  } catch (error) {
+    console.error("TELEGRAM WEBHOOK ERROR:", error.message);
+  }
+});
+
+// ===== DRIVER REGISTRATION =====
+
+app.post("/driver/register", async (req, res) => {
+  try {
+    const { phone, password } = req.body;
+
+    if (!phone || !password) {
+      return res.status(400).json({
+        message: "Phone and password required"
+      });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({
+        message: "Password must contain at least 8 characters"
+      });
+    }
+
+    const normalizedPhone = normalizePhone(phone);
+
+    // Проверяем, не зарегистрирован ли этот номер уже
+    const { data: existingDriver } = await supabase
+      .from("drivers")
+      .select("id")
+      .eq("phone", normalizedPhone)
+      .maybeSingle();
+
+    if (existingDriver) {
+      return res.status(409).json({
+        message: "Этот номер телефона уже зарегистрирован. Перейдите на экран входа."
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const { data, error } = await supabase
+      .from("driver_registrations")
+      
+      .upsert(
+        {
+          verification_token: randomUUID(),
+          telegram_user_id: null,
+          telegram_chat_id: null,
+          expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          phone: normalizedPhone,
+          password_hash: passwordHash
+        },
+        { onConflict: "phone" }
+      )
+      .select("id, phone, verification_token")
+      .single();
+
+    if (error) throw error;
+
+    const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Nor8yunVerifyBot";
+    const telegramLink = `https://t.me/${botUsername}?start=${data.verification_token}`;
+
+    res.json({
+      message: "Registration started",
+      registration_id: data.id,
+      verification_token: data.verification_token,
+      telegram_link: telegramLink
+    });
+
+  } catch (error) {
+    console.error("DRIVER REGISTER ERROR:", error.message);
+
+    res.status(500).json({
+      message: "Registration failed"
+    });
+  }
+});
+
+
+// Вход водителя
+app.post("/driver/login", async (req, res) => {
+  try {
+    const { phone, password } = req.body;
+
+    if (!phone || !password) {
+      return res.status(400).json({
+        message: "Phone and password required"
+      });
+    }
+
+    const normalizedPhone = normalizePhone(phone);
+
+    const { data: driver, error } = await supabase
+      .from("drivers")
+      .select("*")
+      .eq("phone", normalizedPhone)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!driver || !driver.phone_verified) {
+      return res.status(401).json({
+        message: "Invalid credentials"
+      });
+    }
+
+    const passwordMatches = await bcrypt.compare(
+      password,
+      driver.password_hash
+    );
+
+    if (!passwordMatches) {
+      return res.status(401).json({
+        message: "Invalid credentials"
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        driver_id: driver.id,
+        role: "driver"
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    res.json({
+      token,
+      driver: {
+        id: driver.id,
+        phone: driver.phone,
+        name: driver.name
+      }
+    });
+
+  } catch (error) {
+    console.error("DRIVER LOGIN ERROR:", error.message);
+
+    res.status(500).json({
+      message: "Login failed"
+    });
+  }
+});
 
 // ===== AUTH =====
 const auth = (req, res, next) => {

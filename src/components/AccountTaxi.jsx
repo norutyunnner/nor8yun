@@ -192,7 +192,7 @@ const handleLogin = async (event) => {
 };
 
         return (
-            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/15 backdrop-blur-sm p-3">
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/15 backdrop-blur-sm p-3 overflow-y-auto">
               <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl p-4 sm:p-6 md:p-8 max-h-[92vh] overflow-y-auto">
                 <button
                   type="button"

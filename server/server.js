@@ -134,7 +134,12 @@ app.post("/telegram/webhook", async (req, res) => {
     // 2. Пользователь отправил контакт через Telegram
     if (msg.contact) {
       const contact = msg.contact;
-
+console.log("CONTACT RECEIVED:", {
+  contactPhone: contact.phone_number,
+  contactUserId: contact.user_id,
+  telegramUserId: telegramUserId,
+  chatId: chatId
+});    console.log("CHECKING TELEGRAM USER ID");
       // Проверяем, что отправлен собственный контакт.
       if (contact.user_id !== telegramUserId) {
         await sendTelegramMessage(
@@ -284,8 +289,11 @@ app.post("/driver/register", async (req, res) => {
 });
 
 
-// Вход водителя
+
+ // Вход водителя с замером времени
 app.post("/driver/login", async (req, res) => {
+  const started = Date.now();
+
   try {
     const { phone, password } = req.body;
 
@@ -297,31 +305,62 @@ app.post("/driver/login", async (req, res) => {
 
     const normalizedPhone = normalizePhone(phone);
 
+    // ===== ПРОВЕРКА SUPABASE =====
+    const dbStarted = Date.now();
+
     const { data: driver, error } = await supabase
       .from("drivers")
       .select("*")
       .eq("phone", normalizedPhone)
       .maybeSingle();
 
+    console.log(
+      "SUPABASE LOGIN:",
+      Date.now() - dbStarted,
+      "ms"
+    );
+
     if (error) throw error;
 
     if (!driver || !driver.phone_verified) {
+      console.log(
+        "TOTAL LOGIN:",
+        Date.now() - started,
+        "ms"
+      );
+
       return res.status(401).json({
         message: "Invalid credentials"
       });
     }
+
+    // ===== ПРОВЕРКА ПАРОЛЯ =====
+    const bcryptStarted = Date.now();
 
     const passwordMatches = await bcrypt.compare(
       password,
       driver.password_hash
     );
 
+    console.log(
+      "BCRYPT LOGIN:",
+      Date.now() - bcryptStarted,
+      "ms"
+    );
+
     if (!passwordMatches) {
+      console.log(
+        "TOTAL LOGIN:",
+        Date.now() - started,
+        "ms"
+      );
+
       return res.status(401).json({
         message: "Invalid credentials"
       });
     }
 
+    // ===== СОЗДАНИЕ ТОКЕНА =====
     const token = jwt.sign(
       {
         driver_id: driver.id,
@@ -329,6 +368,12 @@ app.post("/driver/login", async (req, res) => {
       },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
+    );
+
+    console.log(
+      "TOTAL LOGIN:",
+      Date.now() - started,
+      "ms"
     );
 
     res.json({
@@ -343,11 +388,18 @@ app.post("/driver/login", async (req, res) => {
   } catch (error) {
     console.error("DRIVER LOGIN ERROR:", error.message);
 
+    console.log(
+      "TOTAL LOGIN:",
+      Date.now() - started,
+      "ms"
+    );
+
     res.status(500).json({
       message: "Login failed"
     });
   }
 });
+
 
 // ===== AUTH =====
 const auth = (req, res, next) => {
